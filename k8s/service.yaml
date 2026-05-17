@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: sk083-springboot
+  namespace: skala-practice
+  labels:
+    app: sk083-springboot
+    component: backend
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: "/actuator/prometheus"
+    prometheus.io/port: "8085"
+spec:
+  type: ClusterIP
+  selector:
+    app: sk083-springboot
+  ports:
+  - name: http
+    port: 8085
+    targetPort: 8085
+    protocol: TCP
+  - name: actuator
+    port: 9090
+    targetPort: 8085
+    protocol: TCP
+  sessionAffinity: None

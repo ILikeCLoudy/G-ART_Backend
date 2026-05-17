@@ -1,0 +1,37 @@
+# Prometheus Configuration for Local Development
+
+global:
+  scrape_interval: 15s      # 메트릭 수집 주기
+  evaluation_interval: 15s  # 규칙 평가 주기
+  scrape_timeout: 10s       # 수집 타임아웃
+
+  external_labels:
+    monitor: 'grit-local'
+    environment: 'development'
+
+# Spring Boot 애플리케이션 메트릭 수집
+scrape_configs:
+  # Spring Boot Grit Application
+  - job_name: 'spring-boot-grit'
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      # Windows/Mac Docker Desktop 사용 시
+      - targets: ['host.docker.internal:8085']
+        labels:
+          application: 'grit'
+          instance: 'local-dev'
+          team: 'backend'
+
+    # 메트릭 재라벨링 (선택사항)
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'grit-local'
+
+  # Prometheus 자체 모니터링
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+        labels:
+          application: 'prometheus'
+          instance: 'local-prometheus'

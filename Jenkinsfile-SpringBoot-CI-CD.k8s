@@ -1,0 +1,428 @@
+pipeline {
+  agent {
+    kubernetes {
+      yaml '''
+apiVersion: v1
+kind: Pod
+metadata:
+  labels:
+    jenkins: agent
+spec:
+  serviceAccountName: jenkins
+  containers:
+  - name: gradle
+    image: gradle:8.5.0-jdk21
+    command:
+    - cat
+    tty: true
+    workingDir: /home/jenkins/agent
+  - name: kaniko
+    image: gcr.io/kaniko-project/executor:debug
+    command:
+    - /busybox/cat
+    tty: true
+    workingDir: /home/jenkins/agent
+    volumeMounts:
+    - name: kaniko-secret
+      mountPath: /kaniko/.docker
+  - name: kubectl
+    image: alpine/k8s:1.28.3
+    command:
+    - cat
+    tty: true
+    workingDir: /home/jenkins/agent
+  volumes:
+  - name: kaniko-secret
+    secret:
+      secretName: harbor-registry-secret
+      items:
+      - key: .dockerconfigjson
+        path: config.json
+'''
+    }
+  }
+
+  environment {
+    // === 사용자 수정 영역 ===
+    GIT_URL                = 'https://github.com/skala2-grit/Grit-backend.git'
+    GIT_BRANCH             = 'main'
+    GIT_ID                 = 'skala-github-id'
+    IMAGE_NAME             = 'grit-springboot'
+    APP_NAME               = 'grit-springboot'
+    APP_SOURCE_DIR         = 'Springboot'   // build.gradle 이 위치한 경로 (없으면 '.')
+    // =======================
+
+    IMAGE_TAG              = '1.0.0'
+    IMAGE_REGISTRY_URL     = 'amdp-registry.skala-ai.com'
+    IMAGE_REGISTRY_PROJECT = 'skala25a'
+    K8S_NAMESPACE          = 'skala-practice'
+    DEPLOY_MANIFEST        = 'k8s/deployment.yaml'   // 백엔드용 Deployment 경로로 맞추기
+  }
+
+  options {
+    disableConcurrentBuilds()
+    timestamps()
+  }
+
+  stages {
+
+    /* ==========================
+       Clone
+    =========================== */
+    stage('Clone Repository') {
+      steps {
+        echo '=== Clone Spring Boot Repository ==='
+        git branch: "${GIT_BRANCH}", url: "${GIT_URL}", credentialsId: "${GIT_ID}"
+        sh 'ls -al'
+        sh 'test -d "${APP_SOURCE_DIR}" && ls -al "${APP_SOURCE_DIR}" || echo "⚠️  APP_SOURCE_DIR not found, using repo root"'
+      }
+    }
+
+    stage('Detect Gradle Project Directory') {
+      steps {
+        script {
+          def resolved = null
+          if (env.APP_SOURCE_DIR?.trim() && (fileExists("${env.APP_SOURCE_DIR}/build.gradle") || fileExists("${env.APP_SOURCE_DIR}/build.gradle.kts") || fileExists("${env.APP_SOURCE_DIR}/gradlew"))) {
+            resolved = env.APP_SOURCE_DIR
+          } else if (fileExists('build.gradle') || fileExists('build.gradle.kts') || fileExists('gradlew')) {
+            resolved = '.'
+          } else {
+            def gradlePath = sh(script: '''
+              set -eu
+              find . \\( -name build.gradle -o -name build.gradle.kts -o -name gradlew \\) -print -quit
+            ''', returnStdout: true).trim()
+            if (gradlePath) {
+              resolved = gradlePath.replaceAll('/(build\\.gradle(\\.kts)?|gradlew)$', '')
+            }
+          }
+
+          if (!resolved) {
+            error "Unable to locate Gradle project. Set APP_SOURCE_DIR to the module path."
+          }
+
+          env.APP_BUILD_DIR = resolved
+          echo "✓ Resolved Gradle project directory: ${env.APP_BUILD_DIR}"
+        }
+      }
+    }
+
+    /* ==========================
+       Java/Gradle Environment Setup
+    =========================== */
+    stage('Gradle Environment Setup') {
+      steps {
+        container('gradle') {
+          sh '''
+            set -eux
+            java -version
+            gradle -v
+          '''
+        }
+      }
+    }
+
+    /* ==========================
+       Build & Test (Spring Boot)
+    =========================== */
+    stage('Build & Test') {
+      steps {
+        container('gradle') {
+          echo '=== Building Spring Boot application ==='
+          script {
+            def buildDir = env.APP_BUILD_DIR ?: env.APP_SOURCE_DIR ?: '.'
+            dir(buildDir) {
+            sh '''
+            set -eux
+
+            if [ -x ./gradlew ]; then
+              ./gradlew clean build -x test
+            else
+              gradle clean build -x test
+            fi
+
+            ls -al build/libs || true
+            '''
+            }
+          }
+        }
+      }
+    }
+
+    /* ==========================
+       Compute Image Meta
+    =========================== */
+    stage('Compute Image Meta') {
+      steps {
+        script {
+          def hashcode = sh(script: "date +%s%N | sha256sum | cut -c1-12", returnStdout: true).trim()
+          env.FINAL_IMAGE_TAG = "${IMAGE_TAG}-${hashcode}"
+          env.IMAGE_REGISTRY  = "${IMAGE_REGISTRY_URL}/${IMAGE_REGISTRY_PROJECT}"
+          env.IMAGE_REF       = "${env.IMAGE_REGISTRY}/${IMAGE_NAME}:${env.FINAL_IMAGE_TAG}"
+
+          echo "IMAGE_REF: ${env.IMAGE_REF}"
+        }
+      }
+    }
+
+    /* ==========================
+       Kaniko Build & Push
+    =========================== */
+    stage('Kaniko Build & Push') {
+      steps {
+        container('kaniko') {
+          script {
+            echo "=== Building and pushing Docker image with Kaniko (Spring) ==="
+            echo "IMAGE_REF: ${env.IMAGE_REF}"
+            def buildDir = env.APP_BUILD_DIR ?: env.APP_SOURCE_DIR ?: '.'
+
+            sh """
+              /kaniko/executor \
+                --context=\${WORKSPACE}/${buildDir} \
+                --dockerfile=\${WORKSPACE}/${buildDir}/Dockerfile \
+                --destination=${env.IMAGE_REF} \
+                --destination=${env.IMAGE_REGISTRY}/${IMAGE_NAME}:latest \
+                --cache=true \
+                --cache-ttl=24h \
+                --skip-tls-verify
+            """
+          }
+        }
+      }
+    }
+
+    /* ==========================
+       Update Manifests
+    =========================== */
+    stage('Update K8s Manifests') {
+      steps {
+        sh '''
+          set -eux
+          test -f ./${DEPLOY_MANIFEST}
+
+          echo "--- BEFORE ---"
+          grep -n 'image:' ./${DEPLOY_MANIFEST} || true
+
+          sed -Ei "s#(image:[[:space:]]*$IMAGE_REGISTRY/$IMAGE_NAME).*#\\1:${FINAL_IMAGE_TAG}#" ./${DEPLOY_MANIFEST}
+
+          echo "--- AFTER ---"
+          grep -n 'image:' ./${DEPLOY_MANIFEST} || true
+        '''
+      }
+    }
+
+    /* ==========================
+       Git Commit & Push to Main
+    =========================== */
+    stage('Git Commit & Push to Main') {
+      steps {
+
+        sh '''
+          set -eux
+          git config --global --add safe.directory '*'
+          git config --global user.name "skala-ci"
+          git config --global user.email "skala@skala-ai.com"
+
+          echo "Current branch: $(git branch --show-current)"
+          git status
+
+          git add ./${DEPLOY_MANIFEST}
+        '''
+
+        withCredentials([usernamePassword(
+          credentialsId: "${GIT_ID}",
+          usernameVariable: 'GIT_PUSH_USER',
+          passwordVariable: 'GIT_PUSH_PASSWORD'
+        )]) {
+          script {
+            env.GIT_REPO_PATH = env.GIT_URL.replaceFirst(/^https?:\/\//, '')
+            sh '''
+              set -eux
+
+              if ! git diff --cached --quiet; then
+                echo "Changes detected, committing and pushing..."
+
+                git commit -m "[AUTO] Update Spring deployment.yaml with image ${FINAL_IMAGE_TAG}"
+
+                git remote set-url origin https://$GIT_PUSH_USER:$GIT_PUSH_PASSWORD@$GIT_REPO_PATH
+
+                git push origin ${GIT_BRANCH}
+
+                echo "✓ Successfully pushed to ${GIT_BRANCH} branch"
+              else
+                echo "No changes to commit"
+              fi
+            '''
+          }
+        }
+      }
+    }
+
+    /* ==========================
+       K8s Apply
+    =========================== */
+    stage('Apply Kubernetes Manifests') {
+      steps {
+        container('kubectl') {
+          echo '=== Applying Spring Boot manifests to Kubernetes ==='
+          sh """
+            set -ux
+
+            export KUBE_SERVER=https://kubernetes.default.svc
+            export KUBE_TOKEN=\$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+            export KUBE_CA=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+            k8s() {
+              kubectl --server="\${KUBE_SERVER}" \
+                      --token="\${KUBE_TOKEN}" \
+                      --certificate-authority="\${KUBE_CA}" \
+                      "\$@"
+            }
+
+            if [ ! -f "${DEPLOY_MANIFEST}" ]; then
+              echo "❌ ERROR: ${DEPLOY_MANIFEST} not found!"
+              find . -name "*.yaml" -o -name "*.yml" 2>/dev/null || true
+              exit 1
+            fi
+
+            echo "✓ Found ${DEPLOY_MANIFEST}"
+
+            # kubectl 연결 테스트
+            echo "--- Testing kubectl connection ---"
+            k8s version --client --request-timeout=5s
+            k8s cluster-info --request-timeout=5s || echo "⚠️ Cluster info not fully available (expected)"
+
+            # namespace 확인/생성 (타임아웃 설정)
+            echo "--- Checking namespace ---"
+            set +e
+            k8s get namespace ${K8S_NAMESPACE} --request-timeout=10s >/dev/null 2>&1
+            if [ \$? -ne 0 ]; then
+              echo "Creating namespace ${K8S_NAMESPACE}..."
+              k8s create namespace ${K8S_NAMESPACE} --request-timeout=10s
+            else
+              echo "Namespace ${K8S_NAMESPACE} already exists"
+            fi
+            set -e
+
+            # 현재 배포 상태 확인 (타임아웃 설정)
+            echo "--- Current deployment status ---"
+            k8s get deployment -n ${K8S_NAMESPACE} --request-timeout=10s || echo "No deployments yet"
+
+
+
+            echo "--- Applying ${DEPLOY_MANIFEST} ---"
+            k8s apply -f ${DEPLOY_MANIFEST} -n ${K8S_NAMESPACE}
+
+            echo "--- Deployment result ---"
+            k8s get deployment -n ${K8S_NAMESPACE}
+            k8s get pods -n ${K8S_NAMESPACE}
+          """
+        }
+      }
+    }
+
+    stage('Wait for Rollout') {
+      steps {
+        container('kubectl') {
+          echo '=== Waiting for Spring Boot deployment rollout ==='
+          sh """
+            set -ux
+
+            export KUBE_SERVER=https://kubernetes.default.svc
+            export KUBE_TOKEN=\$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+            export KUBE_CA=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+            k8s() {
+              kubectl --server="\${KUBE_SERVER}" \
+                      --token="\${KUBE_TOKEN}" \
+                      --certificate-authority="\${KUBE_CA}" \
+                      "\$@"
+            }
+
+            k8s rollout status deployment/${APP_NAME} -n ${K8S_NAMESPACE} --timeout=5m
+
+            echo "--- Final status ---"
+            k8s get pods -n ${K8S_NAMESPACE} -l app=${APP_NAME}
+            k8s get deployment ${APP_NAME} -n ${K8S_NAMESPACE}
+          """
+        }
+      }
+    }
+
+    stage('Verify Deployment') {
+      steps {
+        container('kubectl') {
+          echo '=== Verifying Spring Boot deployment health ==='
+          sh """
+            set -ux
+
+            export KUBE_SERVER=https://kubernetes.default.svc
+            export KUBE_TOKEN=\$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+            export KUBE_CA=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+            k8s() {
+              kubectl --server="\${KUBE_SERVER}" \
+                      --token="\${KUBE_TOKEN}" \
+                      --certificate-authority="\${KUBE_CA}" \
+                      "\$@"
+            }
+
+            echo "--- Pod status ---"
+            k8s get pods -n ${K8S_NAMESPACE} -l app=${APP_NAME}
+
+            echo "--- Service status ---"
+            k8s get svc -n ${K8S_NAMESPACE}
+
+            echo "--- Recent events ---"
+            k8s get events -n ${K8S_NAMESPACE} --sort-by='.lastTimestamp' | tail -20
+          """
+        }
+      }
+    }
+  }
+
+  post {
+    success {
+      echo '✅ Spring Boot CI/CD Pipeline completed successfully!'
+      echo "Image: ${env.IMAGE_REF}"
+      echo "Deployment: ${APP_NAME} in ${K8S_NAMESPACE}"
+    }
+    failure {
+      echo '❌ Spring Boot CI/CD Pipeline failed!'
+      script {
+        try {
+          container('kubectl') {
+            sh """
+              set +e
+
+              export KUBE_SERVER=https://kubernetes.default.svc
+              export KUBE_TOKEN=\$(cat /var/run/secrets/kubernetes.io/serviceaccount/token 2>/dev/null || echo "")
+              export KUBE_CA=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+
+              k8s() {
+                kubectl --server="\${KUBE_SERVER}" \
+                        --token="\${KUBE_TOKEN}" \
+                        --certificate-authority="\${KUBE_CA}" \
+                        "\$@"
+              }
+
+              echo "--- Error logs ---"
+              k8s get pods -n ${K8S_NAMESPACE} -l app=${APP_NAME} || true
+
+              POD_NAME=\$(k8s get pod -n ${K8S_NAMESPACE} -l app=${APP_NAME} -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || echo "")
+              if [ -n "\$POD_NAME" ]; then
+                k8s logs -n ${K8S_NAMESPACE} \$POD_NAME --tail=50 || true
+              fi
+
+              k8s get events -n ${K8S_NAMESPACE} --sort-by='.lastTimestamp' | tail -30 || true
+            """
+          }
+        } catch (Exception e) {
+          echo "Could not fetch error logs: ${e.message}"
+        }
+      }
+    }
+    always {
+      cleanWs()
+    }
+  }
+}

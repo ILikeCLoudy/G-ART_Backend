@@ -1,0 +1,147 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grit-springboot
+  namespace: skala-practice
+  labels:
+    app: grit-springboot
+    component: backend
+    version: v1
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grit-springboot
+  template:
+    metadata:
+      labels:
+        app: grit-springboot
+        component: backend
+        version: v1
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/actuator/prometheus"
+        prometheus.io/port: "8085"
+    spec:
+      containers:
+      - name: springboot
+        image: amdp-registry.skala-ai.com/skala25a/grit-springboot:1.0.0-ae90037d860c
+        imagePullPolicy: Always
+        ports:
+        - name: http
+          containerPort: 8085
+          protocol: TCP
+        - name: actuator
+          containerPort: 8085
+          protocol: TCP
+
+        # Volume Mounts
+        volumeMounts:
+        - name: logs
+          mountPath: /app/logs
+
+        # Environment Variables from ConfigMap
+        env:
+        - name: DB_URL
+          valueFrom:
+            configMapKeyRef:
+              name: grit-springboot-config
+              key: DB_URL
+        - name: REDIS_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: grit-springboot-config
+              key: REDIS_HOST
+        - name: REDIS_PORT
+          valueFrom:
+            configMapKeyRef:
+              name: grit-springboot-config
+              key: REDIS_PORT
+        - name: REDIS_DATABASE
+          valueFrom:
+            configMapKeyRef:
+              name: grit-springboot-config
+              key: REDIS_DATABASE
+        - name: SPRING_PROFILES_ACTIVE
+          valueFrom:
+            configMapKeyRef:
+              name: grit-springboot-config
+              key: SPRING_PROFILES_ACTIVE
+
+        # Environment Variables from Secret
+        - name: DB_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: grit-springboot-secret2
+              key: DB_USERNAME
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: grit-springboot-secret2
+              key: DB_PASSWORD
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: grit-springboot-secret2
+              key: REDIS_PASSWORD
+        - name: FASTAPI_BASE_URL
+          valueFrom:
+            configMapKeyRef:
+              name: grit-springboot-config
+              key: FASTAPI_BASE_URL
+
+        # Resource Management
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "100m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+
+        # Liveness Probe - checks if container is running
+        livenessProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8085
+          initialDelaySeconds: 90
+          periodSeconds: 10
+          timeoutSeconds: 5
+          successThreshold: 1
+          failureThreshold: 3
+
+        # Readiness Probe - checks if container is ready to serve traffic
+        readinessProbe:
+          httpGet:
+            path: /actuator/health/readiness
+            port: 8085
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          timeoutSeconds: 5
+          successThreshold: 1
+          failureThreshold: 3
+
+        # Startup Probe - gives application time to start
+        startupProbe:
+          httpGet:
+            path: /actuator/health
+            port: 8085
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          successThreshold: 1
+          failureThreshold: 10
+
+      # Graceful Shutdown
+      terminationGracePeriodSeconds: 30
+
+      # Volumes
+      volumes:
+      - name: logs
+        emptyDir: {}
+
+      # Security Context
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000

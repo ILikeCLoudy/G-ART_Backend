@@ -1,0 +1,77 @@
+plugins {
+	id 'java'
+	id 'org.springframework.boot' version '3.5.7'
+	id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.airegtracer.app'
+version = '0.0.1-SNAPSHOT'
+description = 'Regulation for Tabacco Backend'
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(21)
+	}
+}
+
+configurations {
+	compileOnly {
+		extendsFrom annotationProcessor
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	implementation 'org.springframework.boot:spring-boot-starter-web'
+
+	// Logging (slf4j + logback)
+	// Spring Boot Starter에 기본 포함되어 있으므로 별도 추가 불필요
+
+	// OpenAPI & Documentation
+	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.7.0'
+
+	// Environment Variables
+	implementation 'me.paulschwarz:spring-dotenv:4.0.0'
+
+	// Redis
+	implementation 'org.springframework.boot:spring-boot-starter-data-redis'
+	implementation 'redis.clients:jedis'
+
+	// Security
+	implementation 'org.springframework.boot:spring-boot-starter-security'
+
+	// MariaDB Driver
+	runtimeOnly 'com.mysql:mysql-connector-j'
+
+	compileOnly 'org.projectlombok:lombok'
+	runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
+	annotationProcessor 'org.projectlombok:lombok'
+	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+
+	// JWT 라이브러리
+	implementation 'io.jsonwebtoken:jjwt-api:0.12.6'
+	runtimeOnly 'io.jsonwebtoken:jjwt-impl:0.12.6'
+	runtimeOnly 'io.jsonwebtoken:jjwt-jackson:0.12.6'
+
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+}
+
+tasks.withType(JavaCompile) {
+	options.encoding = 'UTF-8'
+}
+
+// Java DNS Cache 설정 (Windows 네트워크 이슈 대응)
+//tasks.named('bootRun') {
+//	systemProperty 'networkaddress.cache.ttl', '0'  // DNS 성공 캐시 TTL (0 = 비활성화)
+//	systemProperty 'networkaddress.cache.negative.ttl', '0'  // DNS 실패 캐시 TTL (0 = 비활성화)
+//	systemProperty 'java.net.preferIPv4Stack', 'true'  // IPv4 우선 사용
+//}

@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sk083-springboot-config
+  namespace: skala-practice
+  labels:
+    app: sk083-springboot
+    component: backend
+data:
+  # Database Configuration
+  DB_URL: "jdbc:mysql://a1961fab471c6487aa7b3f049f61cdf7-770154099.ap-northeast-2.elb.amazonaws.com:3306/grit"
+
+  # Redis Configuration
+  REDIS_HOST: "ac55000eca8b749a6b916f7a04c4c1c2-9f9c8ea7fa9b0e7a.elb.ap-northeast-2.amazonaws.com"
+  REDIS_PORT: "6379"
+  REDIS_DATABASE: "5"
+
+  # Spring Boot Configuration
+  SPRING_PROFILES_ACTIVE: "production"
+
+  # JVM Options
+  JAVA_OPTS: "-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Djava.security.egd=file:/dev/./urandom"

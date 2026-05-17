@@ -1,0 +1,167 @@
+---
+spring:
+  application:
+    name: Grit
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      # Connection Pool 크기
+      maximum-pool-size: 10
+      minimum-idle: 5
+
+      # Connection 수명 관리
+      connection-timeout: 30000          # 30초 - 연결 획득 대기 시간
+      idle-timeout: 600000               # 10분 - 유휴 연결 유지 시간
+      max-lifetime: 1740000              # 29분 - 연결 최대 수명
+      keepalive-time: 300000             # 5분 - keepalive 주기
+
+      # Connection 검증
+      connection-test-query: SELECT 1    # 연결 검증 쿼리
+      validation-timeout: 3000           # 3초 - 검증 타임아웃
+
+      # 로깅
+      pool-name: GritHikariPool
+
+  servlet:
+    multipart:
+      max-file-size: 50MB                # 개별 파일 최대 크기
+      max-request-size: 50MB             # 전체 요청 최대 크기
+      enabled: true                      # 멀티파트 업로드 활성화
+
+  jpa:
+    open-in-view: false
+    show-sql: true
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        format_sql: true
+        dialect: org.hibernate.dialect.MySQLDialect
+        jdbc:
+          time_zone: Asia/Seoul
+        session:
+          events:
+            log:
+              LOG_QUERIES_SLOWER_THAN_MS: 1   # 슬로우 쿼리 임계값(ms), 필요 시 조정
+        generate_statistics: false  # 운영 환경에서는 false (성능 오버헤드), 개발 시 true로 변경 가능
+        use_sql_comments: true      # 쿼리에 주석 추가 (어떤 엔티티/메서드에서 실행되었는지 표시)
+
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT}
+      password: ${REDIS_PASSWORD}
+      database: ${REDIS_DATABASE}
+      timeout: 3000ms
+      jedis:
+        pool:
+          max-active: 10
+          max-idle: 10
+          min-idle: 2
+          max-wait: 3000ms
+
+  jackson:
+    date-format: yyyy-MM-dd
+    time-zone: Asia/Seoul
+---
+
+---
+server:
+  port: 8085
+  servlet:
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+---
+
+---
+# JWT 설정
+jwt:
+  secret: myVerySecretKeyThatIsAtLeast256BitsLongForHS256Algorithm
+  expiration: 3600000  # 1시간 (밀리초)
+---
+
+---
+logging:
+  config: classpath:logback-spring.xml
+  level:
+    org.hibernate.SQL_SLOW: INFO               # 슬로우 쿼리 실행시간 로그 출력
+---
+
+---
+springdoc:
+  swagger-ui:
+    tags-sorter: alpha
+    operations-sorter: alpha
+  default-consumes-media-type: application/json
+  default-produces-media-type: application/json
+---
+
+---
+# Secure Coding - Date Range Configuration
+app:
+  query:
+    date-range:
+      default-days: 30          # 기본 조회 기간 (일)
+      max-days: 365             # 최대 조회 기간 (일) - DoS 방어
+      recent-changes-hours: 24  # 최근 변경사항 조회 (시간)
+      max-past-years: 5         # 과거 조회 제한 (년)
+  redis:
+    queue:
+      key-pattern: "monitoring:*:*"  # AI Agent가 보내는 규제 데이터 키 패턴 (Legacy - Polling 방식)
+      ttl-hours: 24                        # Redis 재시도 키 TTL (시간)
+    stream:
+      name: "monitoring_result_stream"            # Redis Stream 이름
+      consumer-group: "grit-backend"       # Consumer Group 이름
+      consumer-name: "consumer-1"          # Consumer 이름 (인스턴스별 고유값)
+      batch-size: 10                       # 한 번에 읽을 메시지 수
+      poll-timeout-ms: 120000                # Stream 읽기 타임아웃 (120초)
+    cache:
+      dashboard-key: "monitoring:cache:dashboard"           # Dashboard 캐시 키
+      dashboard-ttl-minutes: 10                             # Dashboard 캐시 TTL (분)
+      recent-updates-key: "monitoring:cache:recent_updates" # Recent Updates Redis Hash 키
+  fastapi:
+    base-url: ${FASTAPI_BASE_URL}
+    endpoints:
+      report: /report
+      setting: /setting
+      product: /product
+      embedding: /embedding
+      embedding-strategy: /embedding/strategy
+    timeout-ms: 120000                                 # FastAPI 호출 타임아웃 (120초)
+---
+
+---
+# Actuator & Prometheus Configuration
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus  # 노출할 엔드포인트
+      base-path: /actuator                       # 기본 경로
+      cors:
+        allowed-origins: "*"                     # CORS 설정 (프론트엔드 접근)
+        allowed-methods: GET                     # 읽기 전용
+  endpoint:
+    health:
+      show-details: always                       # Health 상세 정보 표시
+      probes:
+        enabled: true                            # Kubernetes 지원
+    metrics:
+      enabled: true                              # 메트릭 수집 활성화
+    prometheus:
+      enabled: true                              # Prometheus 메트릭 노출
+  metrics:
+    export:
+      prometheus:
+        enabled: true                            # Prometheus 익스포터 활성화
+    tags:
+      application: ${spring.application.name}    # 메트릭에 애플리케이션 이름 태그 추가
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true               # HTTP 요청 히스토그램
+---
