@@ -115,23 +115,16 @@ public class ProductService {
             }
         }
         Set<String> baseCols = Set.of("product_name", "price");
-        Set<String> allowedAttrs = attributeRepo.findAll().stream()
-                .map(AttributeEntity::getName)
-                .collect(Collectors.toSet());
-        // 메타에 없으면 자동 등록 (label은 key와 동일) - 중복 방지
+
+        // 1회 조회 후 Map.containsKey()로 중복 체크 (existsByName 개별 호출 제거)
+        Map<String, AttributeEntity> nameToEntity = attributeRepo.findAll().stream()
+                .collect(Collectors.toMap(AttributeEntity::getName, e -> e));
         values.keySet().forEach(key -> {
-            if (!baseCols.contains(key) && !allowedAttrs.contains(key)) {
-                if (!attributeRepo.existsByName(key)) {
-                    AttributeEntity saved = attributeRepo.save(
-                            AttributeEntity.builder()
-                                    .name(key)
-                                    .label(key)
-                                    .build()
-                    );
-                    allowedAttrs.add(saved.getName());
-                } else {
-                    allowedAttrs.add(key);
-                }
+            if (!baseCols.contains(key) && !nameToEntity.containsKey(key)) {
+                AttributeEntity saved = attributeRepo.save(
+                        AttributeEntity.builder().name(key).label(key).build()
+                );
+                nameToEntity.put(saved.getName(), saved);
             }
         });
 
@@ -146,8 +139,16 @@ public class ProductService {
         // 7) ?? INSERT? ?? ID ??
         Long productId = jdbcTemplate.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
 
-        // 8) ?? ?? ?? (product_attribute)
-        saveAttributes(productId, values, baseCols);
+        // 8) ?? ?? ?? (product_attribute) - attribute_meta_id FK 기반
+        Map<AttributeEntity, String> attrEntityMap = values.entrySet().stream()
+                .filter(e -> !baseCols.contains(e.getKey()))
+                .collect(Collectors.toMap(
+                        e -> nameToEntity.get(e.getKey()),
+                        Map.Entry::getValue,
+                        (a, b) -> b,
+                        LinkedHashMap::new
+                ));
+        saveAttributes(productId, attrEntityMap);
 
         // 9) FastAPI? MongoDB ???
         List<Map<String, Object>> attributes = new ArrayList<>();
@@ -274,19 +275,16 @@ public class ProductService {
             }
         }
         Set<String> baseCols = Set.of("product_name", "price");
-        Set<String> allowedAttrs = attributeRepo.findAll().stream()
-                .map(AttributeEntity::getName)
-                .collect(Collectors.toSet());
-        // ??? ??? ?? ?? (label? key? ??)
+
+        // 1회 조회 후 Map.containsKey()로 중복 체크
+        Map<String, AttributeEntity> nameToEntity = attributeRepo.findAll().stream()
+                .collect(Collectors.toMap(AttributeEntity::getName, e -> e));
         values.keySet().forEach(key -> {
-            if (!baseCols.contains(key) && !allowedAttrs.contains(key)) {
+            if (!baseCols.contains(key) && !nameToEntity.containsKey(key)) {
                 AttributeEntity saved = attributeRepo.save(
-                        AttributeEntity.builder()
-                                .name(key)
-                                .label(key)
-                                .build()
+                        AttributeEntity.builder().name(key).label(key).build()
                 );
-                allowedAttrs.add(saved.getName());
+                nameToEntity.put(saved.getName(), saved);
             }
         });
 
@@ -309,7 +307,6 @@ public class ProductService {
 
         // 5) ?? ?? ??(?? ?? + ?? ??) ? ???
         Map<String, String> mergedAttrs = loadAttributesMap(id);
-        // ?? ?? ??? attributes? ???? ??? ?? ? ?? ??? ??
         mergedAttrs.keySet().removeAll(baseCols);
         values.forEach((k, v) -> {
             if (!baseCols.contains(k)) {
@@ -319,7 +316,15 @@ public class ProductService {
 
         // ?? ??? ??(?? ? ???)
         jdbcTemplate.update("DELETE FROM product_attribute WHERE product_id = ?", id);
-        saveAttributes(id, mergedAttrs, baseCols);
+        Map<AttributeEntity, String> attrEntityMap = mergedAttrs.entrySet().stream()
+                .filter(e -> nameToEntity.containsKey(e.getKey()))
+                .collect(Collectors.toMap(
+                        e -> nameToEntity.get(e.getKey()),
+                        Map.Entry::getValue,
+                        (a, b) -> b,
+                        LinkedHashMap::new
+                ));
+        saveAttributes(id, attrEntityMap);
 
         // 6) FastAPI ??? (?? ??/???? ?? null?? ?? ? ??)
         String productName = values.getOrDefault("product_name", existing.productName());
@@ -488,6 +493,11 @@ public class ProductService {
             return 0;
         }
 
+        // attribute_meta를 루프 밖에서 1회 로드 — 루프 안에서 새 entity를 put()으로 누적
+        Set<String> baseCols = Set.of("product_name", "price");
+        Map<String, AttributeEntity> nameToEntity = attributeRepo.findAll().stream()
+                .collect(Collectors.toMap(AttributeEntity::getName, e -> e));
+
         int count = 0;
         for (Map<String, Object> item : raw) {
             String countryName = optString(item.get("country"));
@@ -523,38 +533,36 @@ public class ProductService {
                 }
             }
 
-            // attribute_meta 자동 등록
-            Set<String> baseCols = Set.of("product_name", "price");
-            Set<String> allowedAttrs = attributeRepo.findAll().stream()
-                    .map(AttributeEntity::getName)
-                    .collect(Collectors.toSet());
+            // attribute_meta 자동 등록 — nameToEntity에 없는 경우만 save 후 누적
             values.keySet().forEach(key -> {
-                if (!baseCols.contains(key) && !allowedAttrs.contains(key)) {
-                    if (!attributeRepo.existsByName(key)) {
-                        AttributeEntity saved = attributeRepo.save(
-                                AttributeEntity.builder()
-                                        .name(key)
-                                        .label(key)
-                                        .build()
-                        );
-                        allowedAttrs.add(saved.getName());
-                    } else {
-                        allowedAttrs.add(key);
-                    }
+                if (!baseCols.contains(key) && !nameToEntity.containsKey(key)) {
+                    AttributeEntity saved = attributeRepo.save(
+                            AttributeEntity.builder().name(key).label(key).build()
+                    );
+                    nameToEntity.put(saved.getName(), saved);
                 }
             });
+
+            Map<AttributeEntity, String> attrEntityMap = values.entrySet().stream()
+                    .filter(e -> !baseCols.contains(e.getKey()))
+                    .collect(Collectors.toMap(
+                            e -> nameToEntity.get(e.getKey()),
+                            Map.Entry::getValue,
+                            (a, b) -> b,
+                            LinkedHashMap::new
+                    ));
 
             if (existingId == null) {
                 String insertSql = "INSERT INTO product (product_name, price, country_id, category_id) VALUES (?, ?, ?, ?)";
                 jdbcTemplate.update(insertSql, productName, price, country.getId(), category.getId());
                 Long productId = jdbcTemplate.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
                 jdbcTemplate.update("DELETE FROM product_attribute WHERE product_id = ?", productId);
-                saveAttributes(productId, values, baseCols);
+                saveAttributes(productId, attrEntityMap);
             } else {
                 String updateSql = "UPDATE product SET price = ?, country_id = ?, category_id = ? WHERE id = ?";
                 jdbcTemplate.update(updateSql, price, country.getId(), category.getId(), existingId);
                 jdbcTemplate.update("DELETE FROM product_attribute WHERE product_id = ?", existingId);
-                saveAttributes(existingId, values, baseCols);
+                saveAttributes(existingId, attrEntityMap);
             }
             count++;
         }
@@ -635,25 +643,28 @@ public class ProductService {
         }).toList();
     }
 
-    // === helper: 동적 속성 저장 ===
-    private void saveAttributes(Long productId, Map<String, String> values, Set<String> baseCols) {
-        List<Map.Entry<String, String>> attrs = values.entrySet().stream()
-                .filter(e -> !baseCols.contains(e.getKey()))
-                .toList();
-        if (attrs.isEmpty()) return;
+    // === helper: 동적 속성 저장 (attribute_meta_id FK 기반) ===
+    private void saveAttributes(Long productId, Map<AttributeEntity, String> attrs) {
+        List<Map.Entry<AttributeEntity, String>> attrList = new ArrayList<>(attrs.entrySet());
+        if (attrList.isEmpty()) return;
 
-        String sql = "INSERT INTO product_attribute (product_id, name, value) VALUES (?, ?, ?)";
-        jdbcTemplate.batchUpdate(sql, attrs, attrs.size(),
+        String sql = "INSERT INTO product_attribute (product_id, attribute_meta_id, value) VALUES (?, ?, ?)";
+        jdbcTemplate.batchUpdate(sql, attrList, attrList.size(),
                 (ps, entry) -> {
                     ps.setLong(1, productId);
-                    ps.setString(2, entry.getKey());
+                    ps.setLong(2, entry.getKey().getId());
                     ps.setString(3, entry.getValue());
                 });
     }
 
-    // === helper: 단건 속성 로드 ===
+    // === helper: 단건 속성 로드 (attribute_meta JOIN으로 name 조회) ===
     private Map<String, String> loadAttributesMap(Long productId) {
-        String sql = "SELECT name, value FROM product_attribute WHERE product_id = ?";
+        String sql = """
+            SELECT am.name, pa.value
+            FROM product_attribute pa
+            JOIN attribute_meta am ON pa.attribute_meta_id = am.id
+            WHERE pa.product_id = ?
+            """;
         Map<String, String> map = new LinkedHashMap<>();
         jdbcTemplate.query(sql, new Object[]{productId}, (rs) -> {
             map.put(rs.getString("name"), rs.getString("value"));
@@ -661,17 +672,20 @@ public class ProductService {
         return map;
     }
 
-    // === helper: 여러 제품 속성 로드 ===
+    // === helper: 여러 제품 속성 로드 (attribute_meta JOIN으로 name 조회) ===
     private Map<Long, Map<String, String>> loadAttributesFor(List<Long> productIds) {
         if (productIds.isEmpty()) return Map.of();
         String placeholders = String.join(",", Collections.nCopies(productIds.size(), "?"));
-        String sql = "SELECT product_id, name, value FROM product_attribute WHERE product_id IN (" + placeholders + ")";
+        String sql = "SELECT pa.product_id, am.name, pa.value " +
+                     "FROM product_attribute pa " +
+                     "JOIN attribute_meta am ON pa.attribute_meta_id = am.id " +
+                     "WHERE pa.product_id IN (" + placeholders + ")";
 
         Map<Long, Map<String, String>> result = new LinkedHashMap<>();
         jdbcTemplate.query(sql, productIds.toArray(), rs -> {
             Long pid = rs.getLong("product_id");
-            Map<String, String> map = result.computeIfAbsent(pid, k -> new LinkedHashMap<>());
-            map.put(rs.getString("name"), rs.getString("value"));
+            result.computeIfAbsent(pid, k -> new LinkedHashMap<>())
+                  .put(rs.getString("name"), rs.getString("value"));
         });
         return result;
     }

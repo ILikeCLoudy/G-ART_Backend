@@ -20,6 +20,7 @@ import lombok.*;
  *   ----------    --------     ----------
  *   2025-12-13    wjddu        Initial creation
  *   2025-12-14    wjddu        인덱스 추가 (product_id, name)
+ *   2026-05-21    refactor     name 컬럼 → attribute_meta_id FK로 교체
  *
  * Copyright (C) by GRIT All right reserved.
  */
@@ -27,7 +28,7 @@ import lombok.*;
 @Table(name = "product_attribute",
         indexes = {
                 @Index(name = "idx_product_attribute_product", columnList = "product_id"),
-                @Index(name = "idx_product_attribute_name", columnList = "name")
+                @Index(name = "idx_product_attribute_meta", columnList = "attribute_meta_id")
         })
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -42,8 +43,10 @@ public class ProductAttributeEntity {
     @Column(name = "product_id", nullable = false)
     private Long productId;
 
-    @Column(name = "name", nullable = false, length = 255)
-    private String name;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "attribute_meta_id", nullable = false,
+            foreignKey = @ForeignKey(name = "fk_product_attribute_meta"))
+    private AttributeEntity attributeMeta;
 
     @Column(name = "value", columnDefinition = "TEXT")
     private String value;

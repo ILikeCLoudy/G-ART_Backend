@@ -3,11 +3,9 @@ package com.airegtracer.app.service;
 import com.airegtracer.app.dto.AttributeDTO;
 import com.airegtracer.app.entity.AttributeEntity;
 import com.airegtracer.app.repository.AttributeRepository;
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 
@@ -29,9 +27,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class AttributeService {
 
-    private final JdbcTemplate jdbcTemplate;
     private final AttributeRepository attributeRepo;
-    private final RestTemplate restTemplate;
 
     /** 여러 속성 추가 (프론트에서 배열로 보내는 경우) */
     @Transactional
@@ -51,25 +47,12 @@ public class AttributeService {
             }
 
             // 3) 메타데이터 저장
-            AttributeEntity saved = attributeRepo.save(
+            attributeRepo.save(
                     AttributeEntity.builder()
                             .name(column)
                             .label(attr.label())
                             .build()
             );
-
-            // 4) product 테이블에 컬럼 추가
-            Integer exists =
-                    jdbcTemplate.queryForObject(
-                            "SELECT COUNT(*) FROM information_schema.columns WHERE table_name='product' AND column_name=?",
-                            Integer.class,
-                            column
-                    );
-
-            if (exists != null && exists == 0) {
-                String sql = "ALTER TABLE product ADD COLUMN " + column + " VARCHAR(255)";
-                jdbcTemplate.execute(sql);
-            }
         }
     }
 
